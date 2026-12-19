@@ -1,6 +1,6 @@
 # 根因分析：为什么 Codex 装在非系统 AppX 卷时「未能打开 Skydive」
 
-> 本文是 [README](../README.md) 的技术依据：症状、逆向证据链、实验矩阵、被否决的方案。
+> 本文是 [README](../README.md) 的技术依据：症状、逆向证据链、实验矩阵、被否决的方案。修复操作步骤见 README；给 AI 代理的操作手册见 [AGENTS.md](../AGENTS.md)。
 > 所有文件偏移/地址均基于 **Codex `OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0`**（Windows 11 build 26300），仅对该版本负责。其它版本的偏移会变，但结构/逻辑应当一致。
 
 ## 0. 环境与对象
@@ -142,9 +142,9 @@ REPARSE_DATA_BUFFER:
 操作坑（`tools/applink.cs` 已处理）：
 
 - 以 `GENERIC_READ` 但不带 `FILE_FLAG_OPEN_REPARSE_POINT` 打开 → `ERROR_CANT_ACCESS_FILE` (1920)；
-- 对已存在的 AppExecLink 以 `GENERIC_WRITE` + `OPEN_REPARSE_POINT` 打开 → 失败（Win32 error 5）；
-- 可行做法：把原别名改名移走 → 在**新建的空文件**上 `FSCTL_SET_REPARSE_POINT` 写入同结构数据（`applink.exe rawset`）；
-- 回滚：`applink.exe rawfile <空文件> <backup.reparse.bin>` 或直接用名义 C: 路径重建（`uninstall.ps1` 用后者，避免版本升级后备份目标的包全名过期）。
+- 对 **Windows 原生创建**的别名（ACL 受保护）以 `GENERIC_WRITE` + `OPEN_REPARSE_POINT` 打开 → 失败（Win32 error 5）；
+- 可行做法：把原别名改名移走 → 在**新建的空文件**上 `FSCTL_SET_REPARSE_POINT` 写入同结构数据（`applink.exe rawset`）；新建文件继承用户 ACL，之后可被 `applink.exe rawfile <alias> <backup.reparse.bin>` 直接写回；
+- 回滚：`applink.exe rawfile <alias> <backup.reparse.bin>` 或直接用名义 C: 路径重建（`uninstall.ps1` 用后者，避免版本升级后备份目标的包全名过期）。
 
 ## 6. 端到端验证（修复后）
 
@@ -153,7 +153,7 @@ REPARSE_DATA_BUFFER:
 3. 触发 Skydive（`chatgpt-desktop.exe --open-skydive` 二次实例 → win32 解析为 `{kind:"openNativeCompanion"}` → `openNativeCompanion()` → `nightlyCompanion.controller.open("deep-link")` → 与 UI 按钮相同的 `launchSkydive`）：
    - 40ms 轮询：`Skydive.exe` pid 36204 启动后 **16 秒仍存活**（修复前 130–170ms 退出码 1）；
    - 宿主日志：`2026-12-19T04:11:34.445Z info [native-app] Native app started mode=open name=Skydive pid=36204`；
-   - 截图确认 Skydive 悬浮层/提示界面出现（"Press Ctrl + Shift + Space to start Skydive"）。
+   - 截图确认 Skydive 界面正常出现（见 [修复后对比图](images/after-skydive-running.jpg)；修复前报错界面见 [修复前截图](images/before-unexpected-skydive-process.jpg)）。
 4. 包状态 `Get-AppxPackage OpenAI.Codex` → `Status: Ok`。
 
 ## 7. 已知边界与注意事项

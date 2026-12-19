@@ -1,8 +1,24 @@
-# Skydive D 盘修复（Codex 装在非系统 AppX 卷时「未能打开 Skydive」）
+# Codex Skydive Fix
 
-> 适用：Windows 10 / 11，Codex 桌面版（MSIX / Microsoft Store 版，包名 `OpenAI.Codex`）被装在**非系统 AppX 卷**（如 `D:\WindowsApps`、`F:\WindowsApps`），不想迁回 C 盘，但点 Codex 里的 **Skydive** 报「未能打开 Skydive」（宿主日志 `Skydive did not receive UIAccess.`，或 UIAccess 拿到后 `Skydive.exe` 100–200ms 内以退出码 1 退出）。
->
-> 测试环境：Windows 11 build 26300，Codex `OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0`（包族名 `OpenAI.Codex_2p2nqsd0c76g0`）。本方案基于该版本逆向分析；后续版本结构可能变化，未来 OpenAI 若自行修复则不再需要本方案。
+**让装在非系统盘（D: / F: 等 AppX 卷）的 Codex 桌面版重新打开 Skydive。**
+
+不改 Codex 包内任何文件，不迁回 C 盘：只改一个用户级 AppExecLink 别名的 target + 一条策略值，一键安装、一键校验、一键回滚。
+
+| 适用 | 测试环境 | 回滚 |
+|---|---|---|
+| Windows 10 / 11；Codex 桌面版（MSIX，包名 `OpenAI.Codex`）装在**非系统 AppX 卷**（`D:\WindowsApps` 等） | Windows 11 build 26300，`OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0`（包族名 `OpenAI.Codex_2p2nqsd0c76g0`） | `scripts\uninstall.ps1` 完整还原 |
+
+> 本方案基于上述版本逆向分析（见 [docs/ROOT-CAUSE.md](docs/ROOT-CAUSE.md)）；后续版本二进制结构可能变化，未来 OpenAI 若自行修复则不再需要本方案。
+
+## 修复前后
+
+| 修复前：点 Skydive 报错 | 修复后：Skydive 正常启动 |
+|---|---|
+| ![修复前：未能打开 Skydive — Unexpected Skydive process.](docs/images/before-unexpected-skydive-process.jpg) | ![修复后：Skydive 正常运行](docs/images/after-skydive-running.jpg) |
+
+## 让 AI 帮你修
+
+根目录的 **[AGENTS.md](AGENTS.md)** 是写给 AI 代理的修复指南（适用判断 → 红线 → 标准流程 → 端到端验证 → 故障决策表 → 汇报清单）。把本仓库交给 Claude Code / Codex / Cursor / Qoder 等 coding agent，并说「按 AGENTS.md 修我的 Skydive 打不开」，它就能照做。
 
 ---
 
@@ -23,7 +39,7 @@
 
 ## 1. 症状
 
-- Codex 界面点 Skydive（或启动时）报：**未能打开 Skydive**（英文界面类似 *Could not open …* / 日志 `Skydive did not receive UIAccess.`、`Unexpected Skydive process.`）。
+- Codex 界面点 Skydive（或启动时）报：**未能打开 Skydive**，详情为 `Unexpected Skydive process.` 或 `Skydive did not receive UIAccess.`（见上图左）。
 - 任务管理器里 `Skydive.exe` 只闪现一下：约 130–170ms 内退出，**退出码 1**；Codex 日志里基本没有报错。
 - 只有 Codex 包被装在非系统 AppX 卷（`D:\WindowsApps` 等）时出现；装 C 盘的机器正常。
 
@@ -105,7 +121,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-期望：别名 target = `D:\WindowsApps\...\app\ChatGPT.exe`；`EnableSecureUIAPaths = 0`；正在运行的 `ChatGPT.exe` 的 PEB 镜像路径是 D:（文档会打印每个进程的 PEB / Query / 包身份）；`Skydive.exe` 存活。日志里能看到：
+期望：别名 target = `D:\WindowsApps\...\app\ChatGPT.exe`；`EnableSecureUIAPaths = 0`；正在运行的 `ChatGPT.exe` 的 PEB 镜像路径是 D:（脚本会打印每个进程的 PEB / Query / 包身份）；`Skydive.exe` 存活，且 `RESULT: fix looks ACTIVE.`。日志里能看到：
 
 ```
 [native-app] Native app started mode=open name=Skydive pid=<pid>
@@ -127,15 +143,20 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /out:applink.exe
 ### 6.2 找到包、别名和真实路径
 
 ```powershell
-$pkg  = Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1
+$pkg  = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
 $pfn  = $pkg.PackageFamilyName                     # OpenAI.Codex_2p2nqsd0c76g0
 $full = $pkg.PackageFullName                       # OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0
 $nominal = Join-Path $pkg.InstallLocation 'app\ChatGPT.exe'   # C:\Program Files\WindowsApps\<full>\app\ChatGPT.exe（Junction 名义路径）
-# 解析真实路径（应得到 D:\WindowsApps\<full>\app\ChatGPT.exe；若与 $nominal 相同说明包在 C:，不需要修复）
-$fs = [IO.File]::Open($nominal,'Open','Read','ReadWrite')
-# 或用任何能调用 GetFinalPathNameByHandleW 的工具，例如 Sysinternals handle / 本仓库 scripts\common.ps1 里的 Get-RealExePath
+
+# InstallLocation 本身是 Junction，.Target 就是 D: 真实目录；或用 GetFinalPathNameByHandleW 解析
+(Get-Item -LiteralPath $pkg.InstallLocation).LinkType          # Junction
+$realDir = (Get-Item -LiteralPath $pkg.InstallLocation).Target # D:\WindowsApps\<full>
+$real = Join-Path $realDir 'app\ChatGPT.exe'                   # D:\WindowsApps\<full>\app\ChatGPT.exe
+# 若 $real 与 $nominal 等价（包在 C:），不需要修复
 $alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$pfn\chatgpt-desktop.exe"
 ```
+
+（仓库里等价的辅助函数：`. .\scripts\common.ps1; $p = Get-CodexPackage; Get-RealExePath -Package $p`。）
 
 ### 6.3 查看 / 备份原别名
 
@@ -144,7 +165,7 @@ $alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$pfn\chatgpt-desktop
 .\applink.exe backup $alias .\chatgpt-desktop.orig.reparse.bin
 ```
 
-`dump` 输出示例：
+`dump` 输出示例（未修状态）：
 
 ```
 tag    : 0x8000001B dlen=308
@@ -157,13 +178,13 @@ tail   : '0'
 
 ### 6.4 替换别名 target
 
-> 直接对已有 AppExecLink 以写方式打开会失败（Win32 错误 5 / 1920），所以必须先改名原文件、新建空文件，再写 reparse 数据。
+> Windows 原生生成的别名受 ACL 保护：带写权限打开会失败（Win32 错误 5），不带 `OPEN_REPARSE_POINT` 打开会报 1920。所以必须先改名原文件、新建空文件，再写 reparse 数据（新建文件继承你的用户 ACL，之后可直接用 `applink.exe rawfile` 写回备份）。
 
 ```powershell
 Move-Item -LiteralPath $alias -Destination "$alias.orig"      # 备份原文件（若要改回可移回来）
 [IO.File]::WriteAllBytes($alias, [byte[]]@())                 # 新建空文件
-.\applink.exe rawset $alias $pfn "$pfn!App" "D:\WindowsApps\$full\app\ChatGPT.exe"
-.\applink.exe dump $alias                                     # 确认 target 已变 D:
+.\applink.exe rawset $alias $pfn "$pfn!App" $real
+.\applink.exe dump   $alias                                   # 确认 target 已变 D:
 ```
 
 ### 6.5 放行 D 盘的 UIAccess（管理员 PowerShell）
@@ -182,14 +203,14 @@ New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies
 
 ### 6.6 启动并验证
 
-完全退出 Codex，然后运行被改过的别名（或指向它的快捷方式），点 Skydive。  
+完全退出 Codex，然后运行被改过的别名（或指向它的快捷方式），点 Skydive。
 命令行快速触发（与点 UI 按钮走同一条 `openNativeCompanion → controller.open → launchSkydive` 路径）：
 
 ```powershell
 & $alias --open-skydive      # 二次实例；参数会转交给已运行的宿主
 ```
 
-成功标志：`Skydive.exe` 一直存活（不是 130–170ms 就退出）、任务栏/界面出现 Skydive 悬浮层、日志有 `[native-app] Native app started mode=open name=Skydive pid=...`。
+成功标志：`Skydive.exe` 一直存活（不是 130–170ms 就退出）、界面出现 Skydive 悬浮层（见上图右）、日志有 `[native-app] Native app started mode=open name=Skydive pid=...`。
 
 ### 6.7 持久化（可选，等同 install.ps1 第 4 步）
 
@@ -210,10 +231,12 @@ New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies
 ## 8. 回滚 / 卸载
 
 ```powershell
+# 预演（不改任何东西）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -WhatIf
+# 实际卸载
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
 ```
 
-- 预演（不改任何东西）：加 `-WhatIf`
 - 保留注册表：加 `-KeepRegistry`
 - 步骤：别名 target 恢复为 `InstallLocation\app\ChatGPT.exe`（等价原版 C: 目标）→ 删除启动 VBS / 桌面快捷方式 / `%LOCALAPPDATA%\SkydiveFix` → `EnableSecureUIAPaths` 恢复原值（弹 UAC；没记录则恢复 1）。
 
@@ -230,14 +253,14 @@ New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies
 Add-AppxPackage -Register "$((Get-AppxPackage OpenAI.Codex).InstallLocation)\AppxManifest.xml" -DisableDevelopmentMode
 ```
 
-> 注意：别名 exe **不是普通 symlink**，不要直接删了想用 `New-Item -ItemType SymbolicLink` 重建（会因权限失败）。要么用本仓库的 `applink.exe rawset`，要么用上面的重新注册法。
+> 注意：别名 exe **不是普通 symlink**，不要直接删了想用 `New-Item -ItemType SymbolicLink` 重建（会因权限/缺包身份失败）。要么用本仓库的 `applink.exe rawset`，要么用上面的重新注册法（之后还要重跑 `fix-alias.ps1` 把 target 改回 D:）。
 
 ## 9. FAQ / 故障排查
 
-**Q：为什么不能直接把包迁回 C 盘？**  
+**Q：为什么不能直接把包迁回 C 盘？**
 本方案就是为「不能/不想迁回」准备的。如果 C 盘空间够、愿意重装，迁回 C 盘天然没这个问题（也就不用改注册表）。
 
-**Q：点 Skydive 还是报错？**  
+**Q：点 Skydive 还是报错？**
 按顺序查：
 1. 运行 `scripts\verify.ps1`，看有没有 `[!!]`：
    - `alias target` 不是 D: → 重跑 `install.ps1`（或 `%LOCALAPPDATA%\SkydiveFix\fix-alias.ps1`）。
@@ -246,31 +269,37 @@ Add-AppxPackage -Register "$((Get-AppxPackage OpenAI.Codex).InstallLocation)\App
 2. 确认是从 `Codex (Skydive修复).lnk` 或 `chatgpt-desktop.exe` 别名启动的（旧实例在跑时新快捷方式只会转发参数给旧实例，必须先彻底退出）。
 3. 包刚更新过？重跑 `fix-alias.ps1` 或重新登录，再重启 Codex。
 
-**Q：Codex 更新后又要手动修吗？**  
+**Q：Codex 更新后又要手动修吗？**
 不用，登录自修复脚本会在每次登录时检查（别名被重置回 C: 就重打补丁）。若在登录中途更新，手动跑一次 `%LOCALAPPDATA%\SkydiveFix\fix-alias.ps1` 即可。
 
-**Q：我可以继续用开始菜单/任务栏的旧图标吗？**  
+**Q：我可以继续用开始菜单/任务栏的旧图标吗？**
 不行（除非 OpenAI 修复）。旧图标走 AppsFolder 激活，宿主 PEB 仍是 C:。请用桌面新快捷方式，可把它固定到任务栏/开始屏幕替代旧图标。
 
-**Q：`EnableSecureUIAPaths=0` 的安全影响？**  
+**Q：`EnableSecureUIAPaths=0` 的安全影响？**
 它关闭了全机的「UIAccess 程序必须位于安全路径」检查。UIAccess 程序可越过 UIPI 读取/操作系统界面（悬浮层按键等）。在个人机器上风险可控；企业环境或有顾虑时请勿使用或咨询管理员。`uninstall.ps1` / `allow-uiaaccess.ps1 -Revert` 可随时恢复。
 
-**Q：其它装在 D 盘的（Electron）MSIX 应用也需要这样做吗？**  
+**Q：其它装在 D 盘的（Electron）MSIX 应用也需要这样做吗？**
 原理上，凡是「Electron 用 PEB 路径算 `resourcesPath`，又与 `QueryFullProcessImageNameW` 路径做字符串比较」的 MSIX 应用在非系统卷都会有同类问题。本仓库只针对 Codex/Skydive；脚本对包名/别名做了参数化（`-PackageName` 等），理论上可移用，但需要你自己验证。
 
-**Q：`Unexpected Skydive process.` 和 `Skydive did not receive UIAccess.` 的区别？**  
+**Q：`Unexpected Skydive process.` 和 `Skydive did not receive UIAccess.` 的区别？**
 前者是第 2 层（路径字符串不一致），后者是第 1 层（UIAccess 安全路径）。两层的详细逆向证据见 [docs/ROOT-CAUSE.md](docs/ROOT-CAUSE.md)。
 
-**Q：日志里 `F:\CodexState\.codex\.tmp\bundled-marketplaces` copyfile UNKNOWN 警告？**  
+**Q：让 AI 来修靠谱吗？**
+根目录 [AGENTS.md](AGENTS.md) 是写给 AI 代理的完整操作手册（判定、红线、命令、验证、排错），本仓库的脚本本身也是幂等、带备份和校验的。当然，是否执行 UAC / 注册表变更仍由你确认。
+
+**Q：日志里 `F:\CodexState\.codex\.tmp\bundled-marketplaces` copyfile UNKNOWN 警告？**
 与 Skydive / 本修复无关（修复前旧日志里就有），是 Codex 插件市场目录的问题，不在本仓库范围。
 
 ## 10. 仓库结构
 
 ```
-skydive-d-drive-fix/
-├── README.md                  # 本文档
+codex-skydive-fix/
+├── README.md                  # 本文档（人类）
+├── AGENTS.md                  # AI 修复指南（给 AI 代理的操作手册）
+├── LICENSE                    # MIT
 ├── docs/
-│   └── ROOT-CAUSE.md          # 逆向分析：根因证据链、实验矩阵、失败方案
+│   ├── ROOT-CAUSE.md          # 逆向分析：根因证据链、实验矩阵、失败方案
+│   └── images/                # 修复前后对比截图
 ├── scripts/
 │   ├── common.ps1             # 共享函数（Junction 解析、别名路径、applink 编译）
 │   ├── install.ps1            # 一键安装（别名 + 注册表 + 持久化 + 快捷方式）
@@ -286,4 +315,4 @@ skydive-d-drive-fix/
 
 - 本项目为社区非官方 workaround，与 OpenAI 无关；已尽最大努力在测试环境（见文首）验证，但**不提供任何担保**，使用风险自负。
 - 修改前请确认你理解两处系统级改动：用户级 AppExecLink 别名、`EnableSecureUIAPaths` 策略值；`uninstall.ps1` 可完整回滚。
-- License：未指定（上传前可自行补充，如 MIT）。
+- License：[MIT](LICENSE) © 2026 ezydong924
